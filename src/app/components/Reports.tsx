@@ -4,6 +4,7 @@ import { useViewMonth } from '../context/ViewMonthContext';
 import { useAuth } from '../context/AuthContext';
 import { Download, FileText, Calendar, Printer } from 'lucide-react';
 import { formatInr } from '../../lib/formatInr';
+import { YearlyReport } from './YearlyReport';
 
 function escapeHtml(text: string) {
   return text
@@ -26,6 +27,8 @@ type ReportRow = {
   baseSalary: number;
   absentDays: number;
   daysOnTime: number;
+  lateDays: number | null;
+  delayedSalary: boolean;
   dailyRate: number;
   deduction: number;
   extraPay: number;
@@ -35,6 +38,15 @@ type ReportRow = {
 
 function formatDayValue(value: number) {
   return Number.isInteger(value) ? String(value) : value.toFixed(1);
+}
+
+function lateLabel(emp: ReportRow) {
+  return emp.lateDays == null ? '—' : String(emp.lateDays);
+}
+
+function statusLabel(emp: ReportRow) {
+  if (emp.lateDays == null) return '—';
+  return emp.delayedSalary ? 'DELAYED SALARY' : 'NORMAL';
 }
 
 function buildSalaryReportHtml(
@@ -54,6 +66,8 @@ function buildSalaryReportHtml(
         <div class="row"><dt>Base Salary</dt><dd>₹${formatInr(emp.baseSalary)}</dd></div>
         <div class="row"><dt>Absent Days</dt><dd>${formatDayValue(emp.absentDays)}</dd></div>
         <div class="row"><dt>Days On Time</dt><dd>${formatDayValue(emp.daysOnTime)}</dd></div>
+        ${emp.lateDays != null ? `<div class="row"><dt>Late Days</dt><dd>${emp.lateDays}</dd></div>` : ''}
+        ${emp.delayedSalary ? `<div class="row deduction"><dt>Salary Status</dt><dd>DELAYED SALARY</dd></div>` : ''}
         <div class="row"><dt>Daily Rate</dt><dd>₹${formatInr(emp.dailyRate)}</dd></div>
         <div class="row deduction"><dt>Deduction</dt><dd>-₹${formatInr(emp.deduction)}</dd></div>
         ${showExtraPay ? `<div class="row extra"><dt>Extra Pay</dt><dd>₹${formatInr(emp.extraPay)}</dd></div>` : ''}
@@ -186,6 +200,7 @@ export const Reports = () => {
 
   const [selectedMonth, setSelectedMonth] = useState(viewMonth);
   const [selectedYear, setSelectedYear] = useState(viewYear);
+  const [period, setPeriod] = useState<'month' | 'year'>('month');
 
   const months = [
     { value: 1, label: 'January' },
@@ -202,7 +217,9 @@ export const Reports = () => {
     { value: 12, label: 'December' },
   ];
 
-  const years = [2024, 2025, 2026, 2027];
+  const years = Array.from(
+    new Set([...Array.from({ length: new Date().getFullYear() - 2024 + 2 }, (_, i) => 2024 + i), selectedYear])
+  ).sort();
 
   const monthLabel = months.find((m) => m.value === selectedMonth)?.label ?? '';
 
@@ -216,11 +233,14 @@ export const Reports = () => {
     };
   });
 
-  const totalBaseSalary = reportData.reduce((sum, emp) => sum + emp.baseSalary, 0);
-  const totalDeductions = reportData.reduce((sum, emp) => sum + emp.deduction, 0);
-  const totalExtraPay = reportData.reduce((sum, emp) => sum + emp.extraPay, 0);
-  const totalAdvanceDeduction = reportData.reduce((sum, emp) => sum + emp.advanceDeduction, 0);
-  const totalFinalSalary = reportData.reduce((sum, emp) => sum + emp.finalSalary, 0);
+  // Round to paise so floating-point noise (e.g. 506818.32999999996) never reaches the CSV.
+  const sumRounded = (pick: (e: ReportRow) => number) =>
+    Math.round(reportData.reduce((sum, emp) => sum + pick(emp), 0) * 100) / 100;
+  const totalBaseSalary = sumRounded((e) => e.baseSalary);
+  const totalDeductions = sumRounded((e) => e.deduction);
+  const totalExtraPay = sumRounded((e) => e.extraPay);
+  const totalAdvanceDeduction = sumRounded((e) => e.advanceDeduction);
+  const totalFinalSalary = sumRounded((e) => e.finalSalary);
 
   const downloadCSV = () => {
     const headers = [
@@ -229,6 +249,8 @@ export const Reports = () => {
       'Base Salary',
       'Absent Days',
       'Days On Time',
+      'Late Days',
+      'Salary Status',
       'Daily Rate',
       'Deduction',
       ...(isEnhancedMode ? ['Extra Pay'] : []),
@@ -242,6 +264,8 @@ export const Reports = () => {
       csvEscape(emp.baseSalary),
       csvEscape(emp.absentDays),
       csvEscape(emp.daysOnTime),
+      csvEscape(emp.lateDays ?? ''),
+      csvEscape(emp.lateDays == null ? '' : statusLabel(emp)),
       csvEscape(emp.dailyRate),
       csvEscape(emp.deduction),
       ...(isEnhancedMode ? [csvEscape(emp.extraPay)] : []),
@@ -254,8 +278,8 @@ export const Reports = () => {
       ...rows.map((row) => row.join(',')),
       '',
       isEnhancedMode
-        ? `Total,,${totalBaseSalary},,,,${totalDeductions},${totalExtraPay},${totalAdvanceDeduction},${totalFinalSalary}`
-        : `Total,,${totalBaseSalary},,,,${totalDeductions},${totalAdvanceDeduction},${totalFinalSalary}`,
+        ? `Total,,${totalBaseSalary},,,,,,${totalDeductions},${totalExtraPay},${totalAdvanceDeduction},${totalFinalSalary}`
+        : `Total,,${totalBaseSalary},,,,,,${totalDeductions},${totalAdvanceDeduction},${totalFinalSalary}`,
     ].join('\n');
 
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8' });
@@ -303,7 +327,7 @@ export const Reports = () => {
           <h2 className="text-2xl text-gray-900 mb-1">Salary Reports</h2>
           <p className="text-sm text-gray-600">Generate and download employee salary reports</p>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className={`flex flex-wrap gap-2 ${period === 'year' ? 'hidden' : ''}`}>
           <button
             type="button"
             onClick={downloadCSV}
@@ -336,6 +360,23 @@ export const Reports = () => {
           <Calendar className="w-5 h-5 text-gray-400 shrink-0" />
           <div className="flex flex-wrap gap-4">
             <div>
+              <label className="block text-sm text-gray-600 mb-1">Report</label>
+              <div className="inline-flex rounded-lg border border-gray-300 overflow-hidden">
+                {(['month', 'year'] as const).map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => setPeriod(p)}
+                    className={`px-4 py-2 text-sm ${
+                      period === p ? 'bg-blue-600 text-white' : 'bg-white text-gray-700 hover:bg-gray-50'
+                    }`}
+                  >
+                    {p === 'month' ? 'Monthly' : 'Yearly'}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className={period === 'year' ? 'hidden' : ''}>
               <label className="block text-sm text-gray-600 mb-1">Month</label>
               <select
                 value={selectedMonth}
@@ -375,6 +416,10 @@ export const Reports = () => {
         </div>
       </div>
 
+      {period === 'year' ? (
+        <YearlyReport year={selectedYear} />
+      ) : (
+      <>
       <div className={`grid grid-cols-1 sm:grid-cols-2 ${isEnhancedMode ? 'xl:grid-cols-5' : 'lg:grid-cols-4'} gap-6 mb-6`}>
         <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
           <div className="flex items-center gap-3 mb-2">
@@ -474,6 +519,18 @@ export const Reports = () => {
                     <dt className="text-gray-800">Days On Time</dt>
                     <dd className="font-medium">{formatDayValue(emp.daysOnTime)}</dd>
                   </div>
+                  {emp.lateDays != null && (
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-gray-800">Late Days</dt>
+                      <dd className="font-medium text-orange-700">{emp.lateDays}</dd>
+                    </div>
+                  )}
+                  {emp.delayedSalary && (
+                    <div className="flex justify-between gap-2 text-red-700 font-semibold">
+                      <dt>Salary Status</dt>
+                      <dd>DELAYED SALARY</dd>
+                    </div>
+                  )}
                   <div className="flex justify-between gap-2">
                     <dt className="text-gray-800">Daily Rate</dt>
                     <dd className="font-medium">₹{formatInr(emp.dailyRate)}</dd>
@@ -524,6 +581,12 @@ export const Reports = () => {
                     <th className="px-6 py-3 text-center text-xs text-gray-600 uppercase tracking-wider">
                       Days On Time
                     </th>
+                    <th className="px-6 py-3 text-center text-xs text-gray-600 uppercase tracking-wider">
+                      Late Days
+                    </th>
+                    <th className="px-6 py-3 text-center text-xs text-gray-600 uppercase tracking-wider">
+                      Salary Status
+                    </th>
                     <th className="px-6 py-3 text-right text-xs text-gray-600 uppercase tracking-wider">
                       Daily Rate
                     </th>
@@ -559,6 +622,16 @@ export const Reports = () => {
                       <td className="px-6 py-4 whitespace-nowrap text-sm text-center text-green-600">
                         {formatDayValue(emp.daysOnTime)}
                       </td>
+                      <td className="px-6 py-4 whitespace-nowrap text-sm text-center text-orange-700">
+                        {lateLabel(emp)}
+                      </td>
+                      <td
+                        className={`px-6 py-4 whitespace-nowrap text-xs text-center ${
+                          emp.delayedSalary ? 'text-red-700 font-semibold' : 'text-gray-500'
+                        }`}
+                      >
+                        {statusLabel(emp)}
+                      </td>
                       <td className="px-6 py-4 whitespace-nowrap text-sm text-right text-gray-900">
                         ₹{formatInr(emp.dailyRate)}
                       </td>
@@ -587,6 +660,8 @@ export const Reports = () => {
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-center text-gray-400">-</td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-center text-gray-400">-</td>
+                    <td className="px-6 py-4 whitespace-nowrap text-sm text-center text-gray-400">-</td>
+                    <td className="px-6 py-4 whitespace-nowrap text-sm text-center text-gray-400">-</td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-right text-gray-400">-</td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-right text-red-600">
                       ₹{formatInr(totalDeductions)}
@@ -608,6 +683,8 @@ export const Reports = () => {
             </div>
           </div>
         </>
+      )}
+      </>
       )}
     </div>
   );

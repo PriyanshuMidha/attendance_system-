@@ -62,6 +62,29 @@ const holidaySchema = new mongoose.Schema(
     leaveType: { type: String, enum: ['full', 'half'], default: 'full' },
     /** When true, leave is recorded but does not reduce salary (paid leave / holiday). */
     excludeFromDeduction: { type: Boolean, default: false },
+    /** 'biometric' when auto-created from a fingerprint import (replaced on re-import). */
+    source: { type: String },
+  },
+  { _id: false }
+);
+
+const attendanceDaySchema = new mongoose.Schema(
+  {
+    day: { type: Number, required: true },
+    status: { type: String, enum: ['present', 'absent', 'weekoff'], required: true },
+    in: { type: String },
+    out: { type: String },
+  },
+  { _id: false }
+);
+
+const monthAttendanceSchema = new mongoose.Schema(
+  {
+    month: { type: Number, required: true },
+    year: { type: Number, required: true },
+    days: { type: [attendanceDaySchema], default: [] },
+    importedAt: { type: Date },
+    fileName: { type: String },
   },
   { _id: false }
 );
@@ -107,6 +130,10 @@ const employeeSchema = new mongoose.Schema(
     monthlyDaysOnTime: { type: [monthDaysOnTimeSchema], default: [] },
     monthlyExtraWork: { type: [monthExtraWorkSchema], default: [] },
     monthlyAdvances: { type: [monthAdvanceSchema], default: [] },
+    /** Daily punches imported from the fingerprint machine export. */
+    monthlyAttendance: { type: [monthAttendanceSchema], default: [] },
+    /** Employee code on the fingerprint machine; used to match future imports. */
+    biometricCode: { type: String },
     isDeleted: { type: Boolean, default: false },
   },
   { timestamps: true }
@@ -190,11 +217,25 @@ function toEmployee(doc) {
         if (h?.leaveType === 'half') {
           base.leaveType = 'half';
         }
+        if (h?.source === 'biometric') {
+          base.source = 'biometric';
+        }
         if (h?.excludeFromDeduction === true) {
           return { ...base, excludeFromDeduction: true };
         }
         return base;
       })
+    : [];
+  const monthlyAttendance = Array.isArray(o.monthlyAttendance)
+    ? o.monthlyAttendance
+        .map((e) => ({
+          month: Number(e?.month) || 0,
+          year: Number(e?.year) || 0,
+          days: sanitizeAttendanceDays(e?.days, Number(e?.month), Number(e?.year)),
+          ...(e?.importedAt ? { importedAt: new Date(e.importedAt).toISOString() } : {}),
+          ...(e?.fileName ? { fileName: String(e.fileName) } : {}),
+        }))
+        .filter((e) => e.month >= 1 && e.month <= 12 && e.year >= 2000 && e.year <= 2100)
     : [];
   const monthlyDaysOnTime = Array.isArray(o.monthlyDaysOnTime)
     ? o.monthlyDaysOnTime
@@ -246,7 +287,56 @@ function toEmployee(doc) {
   if (monthlyAdvances.length > 0) {
     base.monthlyAdvances = monthlyAdvances;
   }
+  if (monthlyAttendance.length > 0) {
+    base.monthlyAttendance = monthlyAttendance;
+  }
+  if (o.biometricCode != null && String(o.biometricCode).trim() !== '') {
+    base.biometricCode = String(o.biometricCode).trim();
+  }
   return base;
+}
+
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** Keep only valid, unique days inside the month; strip bad times. */
+function sanitizeAttendanceDays(days, month, year) {
+  if (!Array.isArray(days)) return [];
+  const total =
+    month >= 1 && month <= 12 && Number.isFinite(year) ? new Date(year, month, 0).getDate() : 31;
+  const seen = new Set();
+  const out = [];
+  for (const d of days) {
+    const day = Number(d?.day);
+    if (!Number.isInteger(day) || day < 1 || day > total || seen.has(day)) continue;
+    const status = d?.status;
+    if (status !== 'present' && status !== 'absent' && status !== 'weekoff') continue;
+    seen.add(day);
+    const item = { day, status };
+    if (status === 'present') {
+      if (typeof d.in === 'string' && HHMM.test(d.in)) item.in = d.in;
+      if (typeof d.out === 'string' && HHMM.test(d.out)) item.out = d.out;
+    }
+    out.push(item);
+  }
+  return out.sort((a, b) => a.day - b.day);
+}
+
+function isoDate(year, month, day) {
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+/** Replace biometric-created leaves for the month with one full-day leave per absent day. */
+function syncBiometricLeaves(emp, month, year, days) {
+  emp.holidays = (emp.holidays || []).filter(
+    (h) => !(h.source === 'biometric' && Number(h.month) === month && Number(h.year) === year)
+  );
+  for (const d of days) {
+    if (d.status !== 'absent') continue;
+    const date = isoDate(year, month, d.day);
+    if (emp.holidays.some((h) => h.date === date)) continue; // keep manual entries as they are
+    emp.holidays.push({ date, month, year, source: 'biometric' });
+  }
+  emp.markModified('holidays');
 }
 
 const app = express();
@@ -424,6 +514,8 @@ api.patch('/employees/:id/holidays/:date', async (req, res) => {
     if ('leaveType' in req.body) {
       h.leaveType = req.body.leaveType === 'half' ? 'half' : 'full';
     }
+    // Edited by hand → no longer owned by the biometric import.
+    h.source = undefined;
     emp.markModified('holidays');
     await emp.save();
     res.json(toEmployee(emp));
@@ -594,6 +686,107 @@ api.patch('/employees/:id/month-advance', async (req, res) => {
       }
     }
     emp.markModified('monthlyAdvances');
+    await emp.save();
+    res.json(toEmployee(emp));
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: String(e.message) });
+  }
+});
+
+/**
+ * Bulk import of one month of fingerprint-machine attendance.
+ * Body: { month, year, fileName?, addAbsentAsLeave?, rows: [{ employeeId, biometricCode?, days: [...] }] }
+ * Each listed employee's data for that month is replaced.
+ */
+api.post('/attendance/import', async (req, res) => {
+  try {
+    const accountMode = getRequestAccountMode(req);
+    const { month, year, fileName, addAbsentAsLeave, rows } = req.body || {};
+    const m = Number(month);
+    const y = Number(year);
+    if (!Number.isInteger(m) || m < 1 || m > 12 || !Number.isInteger(y) || y < 2000 || y > 2100) {
+      return res.status(400).json({ error: 'Valid month and year required' });
+    }
+    if (!Array.isArray(rows) || rows.length === 0) {
+      return res.status(400).json({ error: 'rows must be a non-empty array' });
+    }
+    if (rows.length > 1000) {
+      return res.status(400).json({ error: 'Too many rows (max 1000)' });
+    }
+    const ids = rows.map((r) => String(r?.employeeId ?? ''));
+    if (new Set(ids).size !== ids.length) {
+      return res.status(400).json({ error: 'Each employee can appear only once per import' });
+    }
+
+    const updated = [];
+    const errors = [];
+    for (const r of rows) {
+     try {
+      const emp = await findActiveEmployee(String(r?.employeeId ?? ''), accountMode);
+      if (!emp) {
+        errors.push({ employeeId: r?.employeeId, error: 'Employee not found' });
+        continue;
+      }
+      const days = sanitizeAttendanceDays(r.days, m, y);
+      const entry = {
+        month: m,
+        year: y,
+        days,
+        importedAt: new Date(),
+        ...(fileName ? { fileName: String(fileName).slice(0, 200) } : {}),
+      };
+      const list = Array.isArray(emp.monthlyAttendance) ? emp.monthlyAttendance : [];
+      emp.monthlyAttendance = [
+        ...list.filter((e) => !(Number(e.month) === m && Number(e.year) === y)),
+        entry,
+      ];
+      emp.markModified('monthlyAttendance');
+
+      const code = r?.biometricCode != null ? String(r.biometricCode).trim().slice(0, 50) : '';
+      // Remember the machine code only if the employee has none yet — never overwrite an existing code
+      // (a wrong manual pick in one import must not break code matching for later months).
+      if (code && !emp.biometricCode) {
+        // A machine code belongs to one employee: release it from anyone else in this account.
+        await Employee.updateMany(
+          { ...scopedActiveOnly(accountMode), _id: { $ne: emp._id }, biometricCode: code },
+          { $unset: { biometricCode: 1 } }
+        );
+        emp.biometricCode = code;
+      }
+      // Leaves created by an earlier import of this month are always rebuilt from the new data:
+      // ticked → one leave per absent day; unticked → earlier import-created leaves are removed.
+      syncBiometricLeaves(emp, m, y, addAbsentAsLeave === true ? days : []);
+      await emp.save();
+      updated.push(toEmployee(emp));
+     } catch (rowErr) {
+      console.error('attendance import row failed', r?.employeeId, rowErr);
+      errors.push({ employeeId: r?.employeeId, error: String(rowErr?.message || rowErr) });
+     }
+    }
+    res.json({ updated, errors });
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: String(e.message) });
+  }
+});
+
+/** Remove one month of imported attendance (and the leaves that import created). */
+api.delete('/employees/:id/attendance/:year/:month', async (req, res) => {
+  try {
+    const accountMode = getRequestAccountMode(req);
+    const m = Number(req.params.month);
+    const y = Number(req.params.year);
+    if (!Number.isInteger(m) || m < 1 || m > 12 || !Number.isInteger(y)) {
+      return res.status(400).json({ error: 'Invalid month or year' });
+    }
+    const emp = await findActiveEmployee(req.params.id, accountMode);
+    if (!emp) return res.status(404).json({ error: 'Not found' });
+    emp.monthlyAttendance = (emp.monthlyAttendance || []).filter(
+      (e) => !(Number(e.month) === m && Number(e.year) === y)
+    );
+    emp.markModified('monthlyAttendance');
+    syncBiometricLeaves(emp, m, y, []);
     await emp.save();
     res.json(toEmployee(emp));
   } catch (e) {

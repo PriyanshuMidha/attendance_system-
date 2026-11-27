@@ -22,6 +22,14 @@ import {
 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 import { formatInr } from '../../lib/formatInr';
+import {
+  DELAYED_SALARY_MIN_LATE_DAYS,
+  LATE_AFTER,
+  daysInMonth,
+  formatTime12,
+  isLate,
+  summarizeAttendance,
+} from '../../lib/biometric';
 
 function formatHolidayLabel(isoDate: string) {
   const [y, m, d] = isoDate.split('-').map(Number);
@@ -65,6 +73,7 @@ export const EmployeeDetail = () => {
     calculateSalary,
     updateEmployee,
     deleteEmployee,
+    clearMonthAttendance,
   } = useEmployees();
   const { month: viewMonth, year: viewYear, setViewMonthYear } = useViewMonth();
   const { authMode } = useAuth();
@@ -120,7 +129,10 @@ export const EmployeeDetail = () => {
     const totalLeave = employee.holidays
       .filter((h) => h.month === viewMonth && h.year === viewYear)
       .reduce((sum, h) => sum + (isEnhancedMode && h.leaveType === 'half' ? 0.5 : 1), 0);
-    const computed = 30 - totalLeave;
+    const att = employee.monthlyAttendance?.find(
+      (e) => e.month === viewMonth && e.year === viewYear
+    );
+    const computed = att ? summarizeAttendance(att.days, viewMonth, viewYear).onTime : 30 - totalLeave;
     const o = employee.monthlyDaysOnTime?.find(
       (e) => e.month === viewMonth && e.year === viewYear
     );
@@ -254,7 +266,26 @@ export const EmployeeDetail = () => {
   const totalLeavesInView = employee.holidays.filter(
     (h) => h.month === viewMonth && h.year === viewYear
   ).reduce((sum, h) => sum + (isEnhancedMode && h.leaveType === 'half' ? 0.5 : 1), 0);
-  const computedDaysOnTime = 30 - totalLeavesInView;
+  const monthAttendance = employee.monthlyAttendance?.find(
+    (e) => e.month === viewMonth && e.year === viewYear
+  );
+  const attendanceSummary = currentMonthSalary.attendance;
+  const computedDaysOnTime = attendanceSummary ? attendanceSummary.onTime : 30 - totalLeavesInView;
+
+  const handleClearAttendance = async () => {
+    if (
+      !window.confirm(
+        `Remove fingerprint data for ${payrollMonthLabel} ${viewYear}? Leaves that the import created for this month are removed too.`
+      )
+    ) {
+      return;
+    }
+    try {
+      await clearMonthAttendance(employee.id, viewMonth, viewYear);
+    } catch {
+      /* error banner shown by context */
+    }
+  };
   const hasDaysOverride = Boolean(
     employee.monthlyDaysOnTime?.some((e) => e.month === viewMonth && e.year === viewYear)
   );
@@ -628,7 +659,10 @@ export const EmployeeDetail = () => {
               <div>
                 <p className="text-sm text-gray-600 mb-1">Days On Time</p>
                 <p className="text-xs text-gray-500 mb-2">
-                  From leaves (30 − leave days): {formatDayValue(computedDaysOnTime)}
+                  {attendanceSummary
+                    ? `From fingerprint (punch-in by ${formatTime12(LATE_AFTER)}): `
+                    : 'From leaves (30 − leave days): '}
+                  {formatDayValue(computedDaysOnTime)}
                   {hasDaysOverride ? ' · saved override' : ''}
                 </p>
                 <div className="flex flex-wrap items-center gap-2">
@@ -950,6 +984,85 @@ export const EmployeeDetail = () => {
           </div>
         </div>
       </div>
+
+      {monthAttendance && attendanceSummary && (
+        <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-6 mb-6">
+          <div className="flex flex-wrap items-start justify-between gap-4 mb-4">
+            <div>
+              <h3 className="text-lg text-gray-900 flex items-center gap-2">
+                Fingerprint attendance · {payrollMonthLabel} {viewYear}
+                {attendanceSummary.delayedSalary && (
+                  <span className="text-xs font-semibold uppercase bg-red-100 text-red-700 px-2 py-0.5 rounded">
+                    Delayed salary
+                  </span>
+                )}
+              </h3>
+              <p className="text-xs text-gray-500">
+                Late = punch-in after {formatTime12(LATE_AFTER)} · {DELAYED_SALARY_MIN_LATE_DAYS}+ late days = delayed
+                salary
+                {monthAttendance.importedAt &&
+                  ` · imported ${new Date(monthAttendance.importedAt).toLocaleString()}`}
+                {monthAttendance.fileName && ` from ${monthAttendance.fileName}`}
+                {employee.biometricCode && ` · machine code ${employee.biometricCode}`}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleClearAttendance()}
+              className="px-3 py-1.5 text-sm border border-red-300 text-red-700 rounded-lg hover:bg-red-50"
+            >
+              Remove this month&apos;s data
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3 mb-4 text-center">
+            {[
+              { label: 'Present', value: attendanceSummary.present, cls: 'text-gray-900' },
+              { label: 'Week off', value: attendanceSummary.weekOff, cls: 'text-gray-600' },
+              { label: 'Absent', value: attendanceSummary.absent, cls: 'text-red-600' },
+              { label: 'On time', value: attendanceSummary.onTime, cls: 'text-green-600' },
+              { label: 'Late', value: attendanceSummary.late, cls: 'text-orange-600' },
+              { label: 'No punch-in', value: attendanceSummary.missingIn, cls: 'text-gray-500' },
+              { label: 'Avg in', value: formatTime12(attendanceSummary.avgIn), cls: 'text-gray-900' },
+              { label: 'Avg out', value: formatTime12(attendanceSummary.avgOut), cls: 'text-gray-900' },
+            ].map((s) => (
+              <div key={s.label} className="rounded-lg bg-gray-50 p-2">
+                <p className="text-xs text-gray-500">{s.label}</p>
+                <p className={`text-lg ${s.cls}`}>{s.value}</p>
+              </div>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-4 sm:grid-cols-7 lg:grid-cols-10 gap-2">
+            {Array.from({ length: daysInMonth(viewYear, viewMonth) }, (_, i) => i + 1).map((day) => {
+              const d = monthAttendance.days.find((x) => x.day === day);
+              let cls = 'border-gray-200 bg-white text-gray-400';
+              let body: string = '—';
+              if (d?.status === 'absent') {
+                cls = 'border-red-200 bg-red-50 text-red-700';
+                body = 'Absent';
+              } else if (d?.status === 'weekoff') {
+                cls = 'border-gray-200 bg-gray-100 text-gray-600';
+                body = 'Week off';
+              } else if (d?.status === 'present') {
+                const late = isLate(d.in);
+                cls = late
+                  ? 'border-orange-300 bg-orange-50 text-orange-800'
+                  : d.in
+                    ? 'border-green-200 bg-green-50 text-green-800'
+                    : 'border-yellow-200 bg-yellow-50 text-yellow-800';
+                body = `${d.in ? formatTime12(d.in) : 'no in'} – ${d.out ? formatTime12(d.out) : 'no out'}`;
+              }
+              return (
+                <div key={day} className={`rounded border px-1.5 py-1 text-[11px] leading-tight ${cls}`}>
+                  <p className="font-semibold">{day}</p>
+                  <p>{body}</p>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {isEnhancedMode && (
         <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-6 mb-6">

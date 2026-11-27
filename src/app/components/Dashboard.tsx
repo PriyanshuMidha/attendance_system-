@@ -353,6 +353,19 @@ export const Dashboard = () => {
                       <span className="text-sm text-gray-600">Days On Time:</span>
                       <span className="text-xl text-green-600">{formatDayValue(salaryData.daysOnTime)}</span>
                     </div>
+                    {salaryData.lateDays != null && (
+                      <div className="flex justify-between items-center">
+                        <span className="text-sm text-gray-600">Late Days:</span>
+                        <span className="flex items-center gap-2">
+                          {salaryData.delayedSalary && (
+                            <span className="text-[10px] font-semibold uppercase tracking-wide bg-red-100 text-red-700 px-1.5 py-0.5 rounded">
+                              Delayed salary
+                            </span>
+                          )}
+                          <span className="text-xl text-orange-600">{salaryData.lateDays}</span>
+                        </span>
+                      </div>
+                    )}
                     {isEnhancedMode && (
                       <div className="flex justify-between items-center">
                         <span className="text-sm text-gray-600">Extra Pay:</span>

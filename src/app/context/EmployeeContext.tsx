@@ -1,6 +1,20 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, ReactNode } from 'react';
 import { apiFetch } from '../../lib/api';
+import {
+  summarizeAttendance,
+  type AttendanceDay,
+  type AttendanceSummary,
+  type MonthAttendance,
+} from '../../lib/biometric';
 import { useAuth } from './AuthContext';
+
+export type { AttendanceDay, AttendanceSummary, MonthAttendance };
+
+export type AttendanceImportRow = {
+  employeeId: string;
+  biometricCode?: string;
+  days: AttendanceDay[];
+};
 
 export type LeaveType = 'full' | 'half';
 
@@ -11,6 +25,8 @@ export interface Holiday {
   leaveType?: LeaveType;
   /** Paid / calendar leave: recorded but not counted toward salary deduction */
   excludeFromDeduction?: boolean;
+  /** 'biometric' when created automatically from a fingerprint import */
+  source?: 'biometric';
 }
 
 /** Parse `<input type="date">` value (YYYY-MM-DD) so month/year are not shifted by UTC. */
@@ -86,6 +102,10 @@ export interface Employee {
   monthlyDaysOnTime?: MonthDaysOnTimeEntry[];
   monthlyExtraWork?: MonthExtraWorkEntry[];
   monthlyAdvances?: MonthAdvanceEntry[];
+  /** Daily punches imported from the fingerprint machine */
+  monthlyAttendance?: MonthAttendance[];
+  /** Employee code on the fingerprint machine */
+  biometricCode?: string;
 }
 
 /** PATCH body: use `aadharPhoto: null` to clear the image in MongoDB. */
@@ -96,7 +116,7 @@ interface EmployeeContextType {
   loading: boolean;
   error: string | null;
   refreshEmployees: () => Promise<void>;
-  addEmployee: (employee: Omit<Employee, 'id' | 'holidays'> & { holidays?: Holiday[] }) => Promise<void>;
+  addEmployee: (employee: Omit<Employee, 'id' | 'holidays'> & { holidays?: Holiday[] }) => Promise<Employee>;
   updateEmployee: (id: string, employee: EmployeeUpdate) => Promise<void>;
   deleteEmployee: (id: string) => Promise<void>;
   addHoliday: (id: string, holiday: Holiday) => Promise<void>;
@@ -126,11 +146,24 @@ interface EmployeeContextType {
     year: number,
     payload: { amount: number } | { clear: true }
   ) => Promise<void>;
+  importAttendance: (payload: {
+    month: number;
+    year: number;
+    fileName?: string;
+    addAbsentAsLeave: boolean;
+    rows: AttendanceImportRow[];
+  }) => Promise<{ updatedCount: number; errors: { employeeId: string; error: string }[] }>;
+  clearMonthAttendance: (id: string, month: number, year: number) => Promise<void>;
   getEmployee: (id: string) => Employee | undefined;
   calculateSalary: (employee: Employee, month?: number, year?: number) => {
     baseSalary: number;
     absentDays: number;
+    /** From fingerprint data when imported for the month (punch-in ≤ 10:45), else 30 − leave days */
     daysOnTime: number;
+    /** null when no fingerprint data for the month */
+    lateDays: number | null;
+    delayedSalary: boolean;
+    attendance: AttendanceSummary | null;
     dailyRate: number;
     deduction: number;
     extraPay: number;
@@ -212,6 +245,7 @@ export const EmployeeProvider: React.FC<{ children: ReactNode }> = ({ children }
         }),
       });
       setEmployees((prev) => [...prev, created]);
+      return created;
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Failed to add employee';
       setError(msg);
@@ -405,6 +439,44 @@ export const EmployeeProvider: React.FC<{ children: ReactNode }> = ({ children }
     }
   };
 
+  const importAttendance: EmployeeContextType['importAttendance'] = async (payload) => {
+    setError(null);
+    try {
+      const res = await apiFetch<{
+        updated: Employee[];
+        errors: { employeeId: string; error: string }[];
+      }>('/attendance/import', {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify(payload),
+      });
+      const byId = new Map(res.updated.map((e) => [e.id, e]));
+      // Import may also release a machine code from another employee → reload everyone.
+      setEmployees((prev) => prev.map((emp) => byId.get(emp.id) ?? emp));
+      await refreshEmployees();
+      return { updatedCount: res.updated.length, errors: res.errors ?? [] };
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Failed to import attendance';
+      setError(msg);
+      throw e;
+    }
+  };
+
+  const clearMonthAttendance = async (id: string, month: number, year: number) => {
+    setError(null);
+    try {
+      const updated = await apiFetch<Employee>(`/employees/${id}/attendance/${year}/${month}`, {
+        method: 'DELETE',
+        headers: authHeaders(),
+      });
+      setEmployees((prev) => prev.map((emp) => (emp.id === id ? updated : emp)));
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Failed to remove attendance';
+      setError(msg);
+      throw e;
+    }
+  };
+
   const getEmployee = (id: string) => employees.find((emp) => emp.id === id);
 
   const calculateSalary = (employee: Employee, month?: number, year?: number) => {
@@ -448,6 +520,14 @@ export const EmployeeProvider: React.FC<{ children: ReactNode }> = ({ children }
 
       deduction = firstTwoDays * dailyRate * 0.5 + remainingDays * dailyRate;
     }
+    const monthAttendance = employee.monthlyAttendance?.find(
+      (e) => e.month === targetMonth && e.year === targetYear
+    );
+    const attendance = monthAttendance
+      ? summarizeAttendance(monthAttendance.days, targetMonth, targetYear)
+      : null;
+    if (attendance) computedDaysOnTime = attendance.onTime;
+
     const dotOverride = employee.monthlyDaysOnTime?.find(
       (e) => e.month === targetMonth && e.year === targetYear
     );
@@ -461,6 +541,9 @@ export const EmployeeProvider: React.FC<{ children: ReactNode }> = ({ children }
       baseSalary: employee.salary,
       absentDays: parseFloat(absentDays.toFixed(2)),
       daysOnTime: parseFloat(daysOnTime.toFixed(2)),
+      lateDays: attendance ? attendance.late : null,
+      delayedSalary: attendance?.delayedSalary ?? false,
+      attendance,
       dailyRate: parseFloat(dailyRate.toFixed(2)),
       deduction: parseFloat(deduction.toFixed(2)),
       extraPay: parseFloat(extraPay.toFixed(2)),
@@ -487,6 +570,8 @@ export const EmployeeProvider: React.FC<{ children: ReactNode }> = ({ children }
         patchMonthAdvance,
         getEmployee,
         calculateSalary,
+        importAttendance,
+        clearMonthAttendance,
       }}
     >
       {children}
