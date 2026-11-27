@@ -106,17 +106,44 @@ export const BiometricImport = () => {
   const setRowNewInfo = (i: number, patch: Partial<NewInfo>) =>
     setNewInfo((prev) => prev.map((v, k) => (k === i ? { ...v, ...patch } : v)));
 
-  /** Rows whose name/code is not found in the app (candidates for new employees). */
+  /** Rows whose name/code is not found in the app exactly. */
   const notInApp = useMemo(
     () => (parsed ? parsed.rows.map((_, i) => i).filter((i) => autoMatch[i] === 'none') : []),
     [parsed, autoMatch]
   );
 
+  /**
+   * For each unmatched row, the existing employee it most likely is (spelling differs), or ''.
+   * Assigned greedily so two file rows never point at the same employee.
+   */
+  const likelyMatch = useMemo(() => {
+    const out: string[] = parsed ? parsed.rows.map(() => '') : [];
+    if (!parsed) return out;
+    const used = new Set(autoIds.filter(Boolean));
+    for (const i of notInApp) {
+      const s = suggestEmployee(parsed.rows[i].name, employees.filter((e) => !used.has(e.id)));
+      if (s) {
+        out[i] = s.id;
+        used.add(s.id);
+      }
+    }
+    return out;
+  }, [parsed, notInApp, autoIds, employees]);
+
+  /** Unmatched rows that look like an existing employee vs. rows that are really new people. */
+  const likelyExisting = notInApp.filter((i) => likelyMatch[i]);
+  const trulyNew = notInApp.filter((i) => !likelyMatch[i]);
+  const allLinked = likelyExisting.length > 0 && likelyExisting.every((i) => choice[i] === likelyMatch[i]);
+
+  const linkAllLikely = () =>
+    setChoice((prev) => prev.map((v, i) => (likelyMatch[i] && (v === SKIP || v === NEW) ? likelyMatch[i] : v)));
+
+  /** Yes/No to "add as new" applies only to the truly new names. */
   const answerAddNew = (yes: boolean) => {
     setAddNewAnswer(yes);
     setChoice((prev) =>
       prev.map((v, i) => {
-        if (!notInApp.includes(i)) return v;
+        if (!trulyNew.includes(i)) return v;
         if (yes) return v === SKIP ? NEW : v;
         return v === NEW ? SKIP : v;
       })
@@ -434,15 +461,50 @@ export const BiometricImport = () => {
             </div>
           )}
 
-          {/* Ask about names not found in the app */}
-          {notInApp.length > 0 && employees.length > 0 && (
+          {/* Names spelled differently from an existing employee */}
+          {likelyExisting.length > 0 && employees.length > 0 && (
+            <div className="rounded-lg border border-blue-300 bg-blue-50 p-4 mb-4 text-sm text-blue-900">
+              <p className="font-medium flex items-center gap-2">
+                <Users className="w-4 h-4" />
+                {likelyExisting.length} name(s) look like existing employees with a different spelling:
+              </p>
+              <ul className="mt-2 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-6 gap-y-1">
+                {likelyExisting.map((i) => (
+                  <li key={i} className={choice[i] === likelyMatch[i] ? 'text-green-800' : ''}>
+                    {choice[i] === likelyMatch[i] ? '✓ ' : ''}
+                    <b>{parsed.rows[i].name}</b> → {employeeById.get(likelyMatch[i])?.name}
+                  </li>
+                ))}
+              </ul>
+              {allLinked ? (
+                <p className="mt-3 text-green-800">
+                  Linked. Their attendance will be added to these existing employees. The machine code is
+                  remembered, so next month they match automatically.
+                </p>
+              ) : (
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={linkAllLikely}
+                    className="px-3 py-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700"
+                  >
+                    Link all {likelyExisting.length} to these employees
+                  </button>
+                  <span className="text-blue-800">or check each row below (“Did you mean … ? Use”).</span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Ask about names that are really not in the app */}
+          {trulyNew.length > 0 && employees.length > 0 && (
             <div className="rounded-lg border border-amber-300 bg-amber-50 p-4 mb-4 text-sm text-amber-900">
               <p className="font-medium flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4" />
-                {notInApp.length} name(s) in this file are not in the app:
+                {trulyNew.length} name(s) in this file are not in the app:
               </p>
               <p className="mt-1">
-                {notInApp.map((i) => parsed.rows[i].name || `row ${parsed.rows[i].rowNumber}`).join(', ')}
+                {trulyNew.map((i) => parsed.rows[i].name || `row ${parsed.rows[i].rowNumber}`).join(', ')}
               </p>
               {addNewAnswer === null ? (
                 <div className="mt-3 flex flex-wrap items-center gap-2">
