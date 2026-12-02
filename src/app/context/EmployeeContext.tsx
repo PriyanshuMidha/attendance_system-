@@ -526,7 +526,8 @@ export const EmployeeProvider: React.FC<{ children: ReactNode }> = ({ children }
     const attendance = monthAttendance
       ? summarizeAttendance(monthAttendance.days, targetMonth, targetYear)
       : null;
-    if (attendance) computedDaysOnTime = attendance.onTime;
+    // Days On Time keeps its original meaning (30 − leave days). Fingerprint absences reach it
+    // through the leaves the import creates; late days are reported separately.
 
     const dotOverride = employee.monthlyDaysOnTime?.find(
       (e) => e.month === targetMonth && e.year === targetYear

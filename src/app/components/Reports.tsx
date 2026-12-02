@@ -27,8 +27,6 @@ type ReportRow = {
   baseSalary: number;
   absentDays: number;
   daysOnTime: number;
-  lateDays: number | null;
-  delayedSalary: boolean;
   dailyRate: number;
   deduction: number;
   extraPay: number;
@@ -38,15 +36,6 @@ type ReportRow = {
 
 function formatDayValue(value: number) {
   return Number.isInteger(value) ? String(value) : value.toFixed(1);
-}
-
-function lateLabel(emp: ReportRow) {
-  return emp.lateDays == null ? '—' : String(emp.lateDays);
-}
-
-function statusLabel(emp: ReportRow) {
-  if (emp.lateDays == null) return '—';
-  return emp.delayedSalary ? 'DELAYED SALARY' : 'NORMAL';
 }
 
 function buildSalaryReportHtml(
@@ -66,8 +55,6 @@ function buildSalaryReportHtml(
         <div class="row"><dt>Base Salary</dt><dd>₹${formatInr(emp.baseSalary)}</dd></div>
         <div class="row"><dt>Absent Days</dt><dd>${formatDayValue(emp.absentDays)}</dd></div>
         <div class="row"><dt>Days On Time</dt><dd>${formatDayValue(emp.daysOnTime)}</dd></div>
-        ${emp.lateDays != null ? `<div class="row"><dt>Late Days</dt><dd>${emp.lateDays}</dd></div>` : ''}
-        ${emp.delayedSalary ? `<div class="row deduction"><dt>Salary Status</dt><dd>DELAYED SALARY</dd></div>` : ''}
         <div class="row"><dt>Daily Rate</dt><dd>₹${formatInr(emp.dailyRate)}</dd></div>
         <div class="row deduction"><dt>Deduction</dt><dd>-₹${formatInr(emp.deduction)}</dd></div>
         ${showExtraPay ? `<div class="row extra"><dt>Extra Pay</dt><dd>₹${formatInr(emp.extraPay)}</dd></div>` : ''}
@@ -249,8 +236,6 @@ export const Reports = () => {
       'Base Salary',
       'Absent Days',
       'Days On Time',
-      'Late Days',
-      'Salary Status',
       'Daily Rate',
       'Deduction',
       ...(isEnhancedMode ? ['Extra Pay'] : []),
@@ -264,8 +249,6 @@ export const Reports = () => {
       csvEscape(emp.baseSalary),
       csvEscape(emp.absentDays),
       csvEscape(emp.daysOnTime),
-      csvEscape(emp.lateDays ?? ''),
-      csvEscape(emp.lateDays == null ? '' : statusLabel(emp)),
       csvEscape(emp.dailyRate),
       csvEscape(emp.deduction),
       ...(isEnhancedMode ? [csvEscape(emp.extraPay)] : []),
@@ -278,8 +261,8 @@ export const Reports = () => {
       ...rows.map((row) => row.join(',')),
       '',
       isEnhancedMode
-        ? `Total,,${totalBaseSalary},,,,,,${totalDeductions},${totalExtraPay},${totalAdvanceDeduction},${totalFinalSalary}`
-        : `Total,,${totalBaseSalary},,,,,,${totalDeductions},${totalAdvanceDeduction},${totalFinalSalary}`,
+        ? `Total,,${totalBaseSalary},,,,${totalDeductions},${totalExtraPay},${totalAdvanceDeduction},${totalFinalSalary}`
+        : `Total,,${totalBaseSalary},,,,${totalDeductions},${totalAdvanceDeduction},${totalFinalSalary}`,
     ].join('\n');
 
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8' });
@@ -519,18 +502,6 @@ export const Reports = () => {
                     <dt className="text-gray-800">Days On Time</dt>
                     <dd className="font-medium">{formatDayValue(emp.daysOnTime)}</dd>
                   </div>
-                  {emp.lateDays != null && (
-                    <div className="flex justify-between gap-2">
-                      <dt className="text-gray-800">Late Days</dt>
-                      <dd className="font-medium text-orange-700">{emp.lateDays}</dd>
-                    </div>
-                  )}
-                  {emp.delayedSalary && (
-                    <div className="flex justify-between gap-2 text-red-700 font-semibold">
-                      <dt>Salary Status</dt>
-                      <dd>DELAYED SALARY</dd>
-                    </div>
-                  )}
                   <div className="flex justify-between gap-2">
                     <dt className="text-gray-800">Daily Rate</dt>
                     <dd className="font-medium">₹{formatInr(emp.dailyRate)}</dd>
@@ -581,12 +552,6 @@ export const Reports = () => {
                     <th className="px-6 py-3 text-center text-xs text-gray-600 uppercase tracking-wider">
                       Days On Time
                     </th>
-                    <th className="px-6 py-3 text-center text-xs text-gray-600 uppercase tracking-wider">
-                      Late Days
-                    </th>
-                    <th className="px-6 py-3 text-center text-xs text-gray-600 uppercase tracking-wider">
-                      Salary Status
-                    </th>
                     <th className="px-6 py-3 text-right text-xs text-gray-600 uppercase tracking-wider">
                       Daily Rate
                     </th>
@@ -622,16 +587,6 @@ export const Reports = () => {
                       <td className="px-6 py-4 whitespace-nowrap text-sm text-center text-green-600">
                         {formatDayValue(emp.daysOnTime)}
                       </td>
-                      <td className="px-6 py-4 whitespace-nowrap text-sm text-center text-orange-700">
-                        {lateLabel(emp)}
-                      </td>
-                      <td
-                        className={`px-6 py-4 whitespace-nowrap text-xs text-center ${
-                          emp.delayedSalary ? 'text-red-700 font-semibold' : 'text-gray-500'
-                        }`}
-                      >
-                        {statusLabel(emp)}
-                      </td>
                       <td className="px-6 py-4 whitespace-nowrap text-sm text-right text-gray-900">
                         ₹{formatInr(emp.dailyRate)}
                       </td>
@@ -658,8 +613,6 @@ export const Reports = () => {
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-right text-gray-900">
                       ₹{formatInr(totalBaseSalary)}
                     </td>
-                    <td className="px-6 py-4 whitespace-nowrap text-sm text-center text-gray-400">-</td>
-                    <td className="px-6 py-4 whitespace-nowrap text-sm text-center text-gray-400">-</td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-center text-gray-400">-</td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-center text-gray-400">-</td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-right text-gray-400">-</td>

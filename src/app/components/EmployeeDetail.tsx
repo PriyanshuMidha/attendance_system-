@@ -28,7 +28,6 @@ import {
   daysInMonth,
   formatTime12,
   isLate,
-  summarizeAttendance,
 } from '../../lib/biometric';
 
 function formatHolidayLabel(isoDate: string) {
@@ -129,10 +128,7 @@ export const EmployeeDetail = () => {
     const totalLeave = employee.holidays
       .filter((h) => h.month === viewMonth && h.year === viewYear)
       .reduce((sum, h) => sum + (isEnhancedMode && h.leaveType === 'half' ? 0.5 : 1), 0);
-    const att = employee.monthlyAttendance?.find(
-      (e) => e.month === viewMonth && e.year === viewYear
-    );
-    const computed = att ? summarizeAttendance(att.days, viewMonth, viewYear).onTime : 30 - totalLeave;
+    const computed = 30 - totalLeave;
     const o = employee.monthlyDaysOnTime?.find(
       (e) => e.month === viewMonth && e.year === viewYear
     );
@@ -270,7 +266,7 @@ export const EmployeeDetail = () => {
     (e) => e.month === viewMonth && e.year === viewYear
   );
   const attendanceSummary = currentMonthSalary.attendance;
-  const computedDaysOnTime = attendanceSummary ? attendanceSummary.onTime : 30 - totalLeavesInView;
+  const computedDaysOnTime = 30 - totalLeavesInView;
 
   const handleClearAttendance = async () => {
     if (
@@ -659,10 +655,7 @@ export const EmployeeDetail = () => {
               <div>
                 <p className="text-sm text-gray-600 mb-1">Days On Time</p>
                 <p className="text-xs text-gray-500 mb-2">
-                  {attendanceSummary
-                    ? `From fingerprint (punch-in by ${formatTime12(LATE_AFTER)}): `
-                    : 'From leaves (30 − leave days): '}
-                  {formatDayValue(computedDaysOnTime)}
+                  From leaves (30 − leave days): {formatDayValue(computedDaysOnTime)}
                   {hasDaysOverride ? ' · saved override' : ''}
                 </p>
                 <div className="flex flex-wrap items-center gap-2">

@@ -393,6 +393,33 @@ export function parseBiometricSheets(sheets: ParsedSheet[]): ParsedBiometricFile
   );
 }
 
+/**
+ * Days that look like a company holiday / closure: at least `minShare` of the employees
+ * with data that day are marked absent (e.g. everyone "A" the day after Diwali).
+ */
+export function detectHolidayDays(rows: { days: AttendanceDay[] }[], minShare = 0.9): number[] {
+  const out: number[] = [];
+  for (let day = 1; day <= 31; day++) {
+    let absent = 0;
+    let withData = 0;
+    for (const r of rows) {
+      const d = r.days.find((x) => x.day === day);
+      if (!d || d.status === 'weekoff') continue;
+      withData++;
+      if (d.status === 'absent') absent++;
+    }
+    if (withData >= 5 && absent / withData >= minShare) out.push(day);
+  }
+  return out;
+}
+
+/** Absent marks on company-holiday days become holidays (not counted as anyone's absence). */
+export function applyHolidayDays(days: AttendanceDay[], holidays: number[]): AttendanceDay[] {
+  if (holidays.length === 0) return days;
+  const set = new Set(holidays);
+  return days.map((d) => (d.status === 'absent' && set.has(d.day) ? { day: d.day, status: 'weekoff' } : d));
+}
+
 /** Drop days outside the month and before the employee's joining date. */
 export function clipDaysForEmployee(
   days: AttendanceDay[],

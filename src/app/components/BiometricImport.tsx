@@ -19,6 +19,8 @@ import {
   LONE_PUNCH_OUT_FROM,
   clipDaysForEmployee,
   formatTime12,
+  applyHolidayDays,
+  detectHolidayDays,
   matchEmployee,
   normalizeName,
   parseBiometricSheets,
@@ -58,7 +60,11 @@ export const BiometricImport = () => {
   const [newInfo, setNewInfo] = useState<NewInfo[]>([]);
   /** null = not answered yet, true = add them, false = user will check manually */
   const [addNewAnswer, setAddNewAnswer] = useState<boolean | null>(null);
-  const [addAbsentAsLeave, setAddAbsentAsLeave] = useState(false);
+  /** On by default: the machine's absent days become leaves, so Absent Days and salary follow the file. */
+  const [addAbsentAsLeave, setAddAbsentAsLeave] = useState(true);
+  /** Company holiday / closure days (nearly everyone absent) — not counted as anyone's absence. */
+  const [detectedHolidays, setDetectedHolidays] = useState<number[]>([]);
+  const [holidayDays, setHolidayDays] = useState<number[]>([]);
   const [importing, setImporting] = useState(false);
   const [result, setResult] = useState<{ updated: number; created: string[]; errors: string[] } | null>(null);
 
@@ -94,6 +100,9 @@ export const BiometricImport = () => {
       setAutoMatch(matches.map((m) => m?.by ?? 'none'));
       setAutoIds(matches.map((m) => m?.id ?? ''));
       setNewInfo(p.rows.map(() => ({ salary: '', dateOfJoining: '' })));
+      const hol = detectHolidayDays(p.rows);
+      setDetectedHolidays(hol);
+      setHolidayDays(hol);
     } catch (e) {
       setParseError(e instanceof Error ? e.message : 'Could not read this file');
     } finally {
@@ -158,7 +167,7 @@ export const BiometricImport = () => {
       const isNew = c === NEW;
       const emp = !isNew && c ? employeeById.get(c) : undefined;
       const joining = isNew ? newInfo[i]?.dateOfJoining || undefined : emp?.dateOfJoining;
-      const days = clipDaysForEmployee(row.days, month, year, joining);
+      const days = applyHolidayDays(clipDaysForEmployee(row.days, month, year, joining), holidayDays);
       const summary = summarizeAttendance(days, month, year);
       const existing = emp?.monthlyAttendance?.find((a) => a.month === month && a.year === year);
       // Suggest only employees not already used by another row.
@@ -172,7 +181,7 @@ export const BiometricImport = () => {
       const firstPunch = row.days.find((d) => d.status === 'present')?.day;
       return { i, row, isNew, emp, days, summary, existing, suggestion, firstPunch };
     });
-  }, [parsed, choice, newInfo, employeeById, employees, autoMatch, month, year]);
+  }, [parsed, choice, newInfo, employeeById, employees, autoMatch, month, year, holidayDays]);
 
   const updateRows = previewRows.filter((p) => p.emp);
   const newRows = previewRows.filter((p) => p.isNew);
@@ -219,7 +228,8 @@ export const BiometricImport = () => {
       ...(replacing ? [`   (${replacing} already have data for ${label}; it will be replaced)`] : []),
       `• Add ${newRows.length} NEW employee(s)${newRows.length ? ': ' + newRows.map((p) => p.row.name).join(', ') : ''}`,
       `• Skip ${skipRows.length} row(s)${skipRows.length ? ': ' + skipRows.map((p) => p.row.name || `row ${p.row.rowNumber}`).join(', ') : ''}`,
-      ...(addAbsentAsLeave ? ['', 'Absent days will also be added as leave (this changes salary).'] : []),
+      ...(holidayDays.length ? ['', `Company holiday(s), not counted as absence: ${holidayDays.map((d) => `${d} ${MONTHS[month - 1].slice(0, 3)}`).join(', ')}`] : []),
+      ...(addAbsentAsLeave ? ['', 'Absent days will be added as leave, so Absent Days and salary follow the machine.'] : ['', 'Absent days will NOT be added as leave (salary stays as it is).']),
       '',
       'Continue?',
     ];
@@ -421,6 +431,41 @@ export const BiometricImport = () => {
 
       {parsed && (
         <>
+          {/* Company holidays detected in the file */}
+          {detectedHolidays.length > 0 && (
+            <div className="rounded-lg border border-gray-300 bg-white p-4 mb-4 text-sm text-gray-800">
+              <p className="font-medium">Company holiday / closure detected</p>
+              <p className="mt-1 text-gray-600">
+                Almost everyone is marked absent on these days, so they are treated as holidays and{' '}
+                <b>not counted as anyone&apos;s absence</b>. Untick a day if it was a normal working day.
+              </p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {detectedHolidays.map((d) => {
+                  const on = holidayDays.includes(d);
+                  return (
+                    <label
+                      key={d}
+                      className={`flex items-center gap-2 px-3 py-1 rounded-full border cursor-pointer ${
+                        on ? 'bg-gray-100 border-gray-400' : 'bg-white border-gray-200 text-gray-500'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={on}
+                        onChange={(e) =>
+                          setHolidayDays((prev) =>
+                            e.target.checked ? [...prev, d].sort((a, b) => a - b) : prev.filter((x) => x !== d)
+                          )
+                        }
+                      />
+                      {d} {MONTHS[month - 1].slice(0, 3)} {on ? '· holiday' : '· counted as absent'}
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Step 2: review summary */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
             <div className="rounded-lg border border-green-200 bg-green-50 p-3 flex items-center gap-3">
@@ -557,7 +602,7 @@ export const BiometricImport = () => {
                     checked={addAbsentAsLeave}
                     onChange={(e) => setAddAbsentAsLeave(e.target.checked)}
                   />
-                  Also add absent days as leave (affects salary)
+                  Add absent days as leave (Absent Days and salary follow the machine)
                 </label>
                 <button
                   type="button"
